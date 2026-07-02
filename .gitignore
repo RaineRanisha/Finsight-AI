@@ -1,0 +1,42 @@
+# =========================
+# Node
+# =========================
+node_modules/
+npm-debug.log*
+
+# =========================
+# Python
+# =========================
+venv/
+.venv/
+python-service/venv/
+__pycache__/
+*.py[cod]
+*.pyo
+
+# =========================
+# Environment
+# =========================
+.env
+.env.*
+
+# =========================
+# Build
+# =========================
+dist/
+build/
+
+# =========================
+# OS
+# =========================
+.DS_Store
+
+# =========================
+# VS Code
+# =========================
+.vscode/
+.idea/
+# Large datasets
+python-service/data/training.csv
+python-service/data/analyst_ratings_processed.csv
+python-service/data/news_clean.csv
