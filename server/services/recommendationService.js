@@ -7,7 +7,6 @@ const getRecommendation = async (ticker) => {
   // Reuse existing NewsAPI + MongoDB cache pipeline
   const news = await getNews(upperTicker);
 
-  console.log("DEBUG RECOMMEND NEWS:", news.length, news.slice(0, 2));
 
   const response = await axios.post(
     `${process.env.PYTHON_SERVICE_URL}/predict`,
