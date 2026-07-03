@@ -10,19 +10,16 @@ const AnalysisHistory = require("../models/AnalysisHistory");
 
 const getFullAnalysis = async (req, res) => {
   try {
-
     const ticker = req.params.ticker.toUpperCase();
 
     const quote = await getQuote(ticker);
-
     const news = await getNews(ticker);
-
     const sentiment = await analyzeNews(news);
-
     const indicators = await getIndicators(ticker);
-
     const recommendation = await getRecommendation(ticker);
+
     const tech = indicators.indicators;
+    const currentPrice = indicators.current_price;
 
     let score = 0;
     const summary = [];
@@ -48,7 +45,7 @@ const getFullAnalysis = async (req, res) => {
     }
 
     // SMA50
-    if (tech.sma50 && tech.currentPrice > tech.sma50) {
+    if (tech.sma50 && currentPrice > tech.sma50) {
       score++;
       summary.push("Price is above the 50-day SMA.");
     } else {
@@ -57,7 +54,7 @@ const getFullAnalysis = async (req, res) => {
     }
 
     // EMA20
-    if (tech.ema20 && tech.currentPrice > tech.ema20) {
+    if (tech.ema20 && currentPrice > tech.ema20) {
       score++;
     } else {
       score--;
@@ -65,8 +62,12 @@ const getFullAnalysis = async (req, res) => {
 
     // ADX
     if (tech.adx > 18) {
-      if (score > 0) score++;
-      else if (score < 0) score--;
+      if (score > 0) {
+        score++;
+      } else if (score < 0) {
+        score--;
+      }
+
       summary.push("Trend strength is improving.");
     } else {
       summary.push("Trend strength is limited.");
@@ -74,14 +75,15 @@ const getFullAnalysis = async (req, res) => {
 
     let outlook = "Neutral";
 
-    if (score >= 4)
+    if (score >= 4) {
       outlook = "Strong Bullish";
-    else if (score >= 2)
+    } else if (score >= 2) {
       outlook = "Bullish";
-    else if (score <= -4)
+    } else if (score <= -4) {
       outlook = "Strong Bearish";
-    else if (score <= -2)
+    } else if (score <= -2) {
       outlook = "Bearish";
+    }
 
     recommendation.marketOutlook = outlook;
     recommendation.technicalSummary = summary;
@@ -90,98 +92,52 @@ const getFullAnalysis = async (req, res) => {
       user: req.user._id,
       ticker,
 
-      overallSentiment:
-        sentiment.overallSentiment,
-
-      aggregateScore:
-        sentiment.aggregateScore,
-
-      positive:
-        sentiment.positive,
-
-      negative:
-        sentiment.negative,
-
-      neutral:
-        sentiment.neutral,
-
-      results:
-        sentiment.results,
+      overallSentiment: sentiment.overallSentiment,
+      aggregateScore: sentiment.aggregateScore,
+      positive: sentiment.positive,
+      negative: sentiment.negative,
+      neutral: sentiment.neutral,
+      results: sentiment.results,
     });
 
     return res.json({
-
       ticker,
 
       price: quote,
 
       news: news.map((article) => ({
-
         title: article.title,
-
-        description:
-          article.description,
-
+        description: article.description,
         url: article.url,
-
-        source:
-          article.source,
-
-        publishedAt:
-          article.publishedAt,
-
+        source: article.source,
+        publishedAt: article.publishedAt,
       })),
 
       sentiment,
 
       indicators: {
-
-        currentPrice:
-          indicators.current_price,
-
-        dataPoints:
-          indicators.data_points,
-
-        ...indicators.indicators,
-
+        currentPrice,
+        dataPoints: indicators.data_points,
+        ...tech,
       },
 
       recommendation,
-
     });
-
-  }
-
-  catch (error) {
-
+  } catch (error) {
     console.error(error);
 
-    if (
-      error.message.includes("Invalid ticker")
-    ) {
-
+    if (error.message.includes("Invalid ticker")) {
       return res.status(404).json({
-
         success: false,
-
-        message:
-          "Ticker not found.",
-
+        message: "Ticker not found.",
       });
-
     }
 
     return res.status(500).json({
-
       success: false,
-
-      message:
-        error.message,
-
+      message: error.message,
     });
-
   }
-
 };
 
 module.exports = {

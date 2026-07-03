@@ -9,7 +9,7 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 
-MODEL_PATH = BASE_DIR / "models" / "lightgbm.pkl"
+MODEL_PATH = BASE_DIR / "models" / "tuned_xgboost.pkl"
 FEATURES_PATH = BASE_DIR / "models" / "features.pkl"
 
 # ==========================================
@@ -26,9 +26,6 @@ LABELS = {
     2: "BUY",
 }
 
-# Human-readable phrasing for each feature, parameterized by whether
-# the feature is currently pushing the prediction up or down.
-# Each entry is (positive_phrase, negative_phrase).
 FEATURE_EXPLANATIONS = {
     "RSI": ("RSI is elevated, suggesting strong momentum", "RSI is low, suggesting weak momentum"),
     "MACD": ("MACD is positive, a bullish signal", "MACD is negative, a bearish signal"),
@@ -62,9 +59,7 @@ FEATURE_EXPLANATIONS = {
 
 TOP_N_REASONS = 4
 
-# ==========================================
-# Load Model / Features / Explainer
-# ==========================================
+
 
 def load_model():
     global _model
@@ -157,8 +152,8 @@ def predict_recommendation(feature_dict):
 
     X = X[features].astype("float32")
 
-    probabilities = model.predict_proba(X, num_threads=1)[0]
-    prediction = model.predict(X, num_threads=1)[0]
+    probabilities = model.predict_proba(X)[0]
+    prediction = model.predict(X)[0]
 
     confidence = float(probabilities.max())
 

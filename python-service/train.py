@@ -2,7 +2,6 @@ import os
 import joblib
 import pandas as pd
 
-from sklearn.model_selection import train_test_split
 from sklearn.metrics import (
     accuracy_score,
     f1_score,
@@ -11,20 +10,23 @@ from sklearn.metrics import (
 )
 
 from sklearn.ensemble import (
-    RandomForestClassifier,
-    ExtraTreesClassifier
+    RandomForestClassifier
 )
 
 from xgboost import XGBClassifier
 from lightgbm import LGBMClassifier
 
+
 # ============================================
-# Load Dataset
+# Configuration
 # ============================================
 
-df = pd.read_csv("data/training.csv")
+DATA_PATH = "data/training.csv"
+MODEL_DIR = "models"
+
+TEST_START = pd.Timestamp("2024-01-01")
+
 FEATURES = [
-
     "RSI",
     "MACD",
     "MACD_SIGNAL",
@@ -64,41 +66,134 @@ FEATURES = [
 
     "NEWS_5D",
     "NEWS_20D"
-
 ]
 
 TARGET = "TARGET"
-df["Date"] = pd.to_datetime(df["Date"])
+
+
+# ============================================
+# Load dataset
+# ============================================
+
+print("Loading dataset...")
+
+df = pd.read_csv(DATA_PATH)
+
+df["Date"] = pd.to_datetime(
+    df["Date"],
+    errors="coerce"
+)
+
+if "TARGET_DATE" not in df.columns:
+    raise ValueError(
+        "TARGET_DATE missing. "
+        "Rebuild training.csv using the corrected "
+        "build_dataset.py first."
+    )
+
+df["TARGET_DATE"] = pd.to_datetime(
+    df["TARGET_DATE"],
+    errors="coerce"
+)
+
+df = df.dropna(
+    subset=[
+        "Date",
+        "TARGET_DATE",
+        TARGET
+    ]
+).copy()
+
+missing_features = [
+    feature
+    for feature in FEATURES
+    if feature not in df.columns
+]
+
+if missing_features:
+    raise ValueError(
+        f"Missing features: {missing_features}"
+    )
+
+
+# ============================================
+# Leakage-safe chronological split
+# ============================================
+#
+# Training rows are allowed only when their
+# future target date is before the test period.
+#
+# This purges boundary observations whose label
+# reaches into 2024.
 
 train = df[
-    df["Date"] < "2024-01-01"
-]
+    df["TARGET_DATE"] < TEST_START
+].copy()
 
 test = df[
-    df["Date"] >= "2024-01-01"
-]
+    df["Date"] >= TEST_START
+].copy()
+
+if train.empty:
+    raise ValueError(
+        "Training split is empty."
+    )
+
+if test.empty:
+    raise ValueError(
+        "Testing split is empty."
+    )
 
 print()
-
 print("Training rows:", len(train))
-
 print("Testing rows :", len(test))
 
+print()
+print(
+    "Train date range:",
+    train["Date"].min(),
+    "->",
+    train["Date"].max()
+)
+
+print(
+    "Train target horizon ends:",
+    train["TARGET_DATE"].max()
+)
+
+print(
+    "Test date range:",
+    test["Date"].min(),
+    "->",
+    test["Date"].max()
+)
+
+
+# ============================================
+# Matrices
+# ============================================
+
 X_train = train[FEATURES]
-y_train = train[TARGET]
+y_train = train[TARGET].astype(int)
 
 X_test = test[FEATURES]
-y_test = test[TARGET]
+y_test = test[TARGET].astype(int)
 
-print("\nDataset Size:", len(df))
+print()
+print("Training target distribution:")
+print(
+    y_train
+    .value_counts()
+    .sort_index()
+)
 
-print("\nTarget Distribution:")
-
-print(df[TARGET].value_counts())
-
-# ============================================
-# Train/Test Split
-# ============================================
+print()
+print("Testing target distribution:")
+print(
+    y_test
+    .value_counts()
+    .sort_index()
+)
 
 
 # ============================================
@@ -106,195 +201,278 @@ print(df[TARGET].value_counts())
 # ============================================
 
 models = {
-
     "Random Forest": RandomForestClassifier(
-
         n_estimators=200,
         max_depth=14,
         min_samples_leaf=5,
         random_state=42,
         n_jobs=-1
-
     ),
 
     "XGBoost": XGBClassifier(
-
         n_estimators=200,
-
         max_depth=8,
-
         learning_rate=0.05,
-
         subsample=0.8,
-
         colsample_bytree=0.8,
-
         objective="multi:softprob",
-
         num_class=3,
-
         eval_metric="merror",
-
         tree_method="hist",
-
         random_state=42,
-
         n_jobs=-1
-
     ),
 
     "LightGBM": LGBMClassifier(
-
         objective="multiclass",
-
         num_class=3,
-
         n_estimators=200,
-
         learning_rate=0.05,
-
         max_depth=8,
-
         subsample=0.8,
-
         colsample_bytree=0.8,
-
         random_state=42,
-
         n_jobs=-1,
-
         verbose=-1
-
     )
-
 }
 
+
 # ============================================
-# Training
+# Train and evaluate
 # ============================================
+
+os.makedirs(
+    MODEL_DIR,
+    exist_ok=True
+)
 
 best_model = None
+best_name = None
+best_f1 = float("-inf")
 
-best_name = ""
-
-best_f1 = -1
-
-print("\n==============================")
+results = []
 
 for name, model in models.items():
 
-    print(f"\nTraining {name}...\n")
+    print()
+    print("=" * 60)
+    print(f"Training {name}")
+    print("=" * 60)
 
-    model.fit(X_train, y_train)
+    model.fit(
+        X_train,
+        y_train
+    )
 
     pred = model.predict(X_test)
-    probs = model.predict_proba(X_test)
+
+    probs = model.predict_proba(
+        X_test
+    )
 
     confidence = probs.max(axis=1)
 
-    print()
-
-    print(
-        "Average confidence:",
-        round(confidence.mean(),4)
+    acc = accuracy_score(
+        y_test,
+        pred
     )
 
-    acc = accuracy_score(y_test, pred)
-
-    f1 = f1_score(
+    macro_f1 = f1_score(
         y_test,
         pred,
         average="macro"
     )
 
-    print("Accuracy:", round(acc,4))
+    print()
+    print(
+        "Accuracy:",
+        round(acc, 4)
+    )
 
-    print("Macro F1:", round(f1,4))
+    print(
+        "Macro F1:",
+        round(macro_f1, 4)
+    )
 
-    print("\nClassification Report\n")
+    print(
+        "Average confidence:",
+        round(
+            confidence.mean(),
+            4
+        )
+    )
 
-    print(classification_report(y_test,pred))
+    print()
+    print("Classification Report")
+    print()
 
-    print("\nConfusion Matrix\n")
+    print(
+        classification_report(
+            y_test,
+            pred,
+            digits=4
+        )
+    )
 
-    print(confusion_matrix(y_test,pred))
+    print("Confusion Matrix")
+    print()
 
-    if f1 > best_f1:
+    print(
+        confusion_matrix(
+            y_test,
+            pred
+        )
+    )
 
-        best_f1 = f1
+    results.append({
+        "Model": name,
+        "Accuracy": acc,
+        "Macro_F1": macro_f1,
+        "Average_Confidence":
+            confidence.mean()
+    })
 
-        best_model = model
-
-        best_name = name
     prediction_df = pd.DataFrame({
-
         "Prediction": pred,
-
         "Confidence": confidence,
-
         "True": y_test.values
-
     })
 
     prediction_df.to_csv(
-
-        f"models/{name.replace(' ','_')}_predictions.csv",
-
+        os.path.join(
+            MODEL_DIR,
+            f"{name.replace(' ', '_')}_predictions.csv"
+        ),
         index=False
-
     )
 
-print("\n==============================")
+    if macro_f1 > best_f1:
+        best_f1 = macro_f1
+        best_model = model
+        best_name = name
 
-print("\nBest Model:", best_name)
-
-print("Best Macro F1:", round(best_f1,4))
 
 # ============================================
-# Feature Importance
+# Results table
 # ============================================
 
-importance = pd.DataFrame({
+results_df = pd.DataFrame(results)
 
-    "Feature": FEATURES,
-
-    "Importance": best_model.feature_importances_
-
-})
-
-importance = importance.sort_values(
-
-    "Importance",
-
+results_df = results_df.sort_values(
+    "Macro_F1",
     ascending=False
-
 )
 
-print("\nFeature Importance\n")
+print()
+print("=" * 60)
+print("MODEL COMPARISON")
+print("=" * 60)
+print()
+print(
+    results_df.to_string(
+        index=False
+    )
+)
 
-print(importance)
+print()
+print("Best Model:", best_name)
+print(
+    "Best Macro F1:",
+    round(best_f1, 4)
+)
+
 
 # ============================================
-# Save
+# Feature importance
 # ============================================
 
-os.makedirs("models", exist_ok=True)
+if hasattr(
+    best_model,
+    "feature_importances_"
+):
+    importance = pd.DataFrame({
+        "Feature": FEATURES,
+        "Importance":
+            best_model.feature_importances_
+    })
+
+    importance = importance.sort_values(
+        "Importance",
+        ascending=False
+    )
+
+    print()
+    print("Feature Importance")
+    print()
+    print(
+        importance.to_string(
+            index=False
+        )
+    )
+
+    importance.to_csv(
+        os.path.join(
+            MODEL_DIR,
+            "feature_importance.csv"
+        ),
+        index=False
+    )
+
 
 # ============================================
-# Save LightGBM
+# Save actual winner
 # ============================================
-
-os.makedirs("models", exist_ok=True)
 
 joblib.dump(
-    models["LightGBM"],
-    "models/lightgbm.pkl"
+    best_model,
+    os.path.join(
+        MODEL_DIR,
+        "recommendation_model.pkl"
+    )
 )
 
 joblib.dump(
     FEATURES,
-    "models/features.pkl"
+    os.path.join(
+        MODEL_DIR,
+        "features.pkl"
+    )
 )
 
-print("\nLightGBM Model Saved!")
-print("Features Saved!")
+joblib.dump(
+    {
+        "model_name": best_name,
+        "macro_f1": best_f1,
+        "test_start":
+            str(TEST_START.date()),
+        "class_mapping": {
+            0: "SELL",
+            1: "HOLD",
+            2: "BUY"
+        }
+    },
+    os.path.join(
+        MODEL_DIR,
+        "model_metadata.pkl"
+    )
+)
+
+results_df.to_csv(
+    os.path.join(
+        MODEL_DIR,
+        "model_comparison.csv"
+    ),
+    index=False
+)
+
+print()
+print(
+    "Saved:",
+    "models/recommendation_model.pkl"
+)
+
+print(
+    "Winner:",
+    best_name
+)

@@ -1,4 +1,5 @@
 import os
+import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
@@ -8,49 +9,94 @@ PRICE_DIR = "data/prices"
 SENTIMENT_FILE = "data/daily_sentiment.csv"
 OUTPUT = "data/training.csv"
 
+# Final untouched evaluation period
+TEST_START = pd.Timestamp("2024-01-01")
+
+# Prediction horizon
+HORIZON = 5
+
+print("Loading sentiment data...")
+
 sentiment = pd.read_csv(SENTIMENT_FILE)
 
 sentiment["date"] = pd.to_datetime(
-    sentiment["date"]
+    sentiment["date"],
+    errors="coerce"
+)
+
+sentiment["ticker"] = (
+    sentiment["ticker"]
+    .astype(str)
+    .str.upper()
+    .str.strip()
 )
 
 training = []
 
 files = sorted(os.listdir(PRICE_DIR))
 
+print(f"Found {len(files):,} files.")
+
 for file in tqdm(files):
 
     if not file.endswith(".csv"):
         continue
 
-    ticker = file.replace(".csv", "")
+    ticker = (
+        file
+        .replace(".csv", "")
+        .upper()
+        .strip()
+    )
 
     try:
-
         df = pd.read_csv(
             os.path.join(
                 PRICE_DIR,
                 file
             )
         )
-
-    except:
+    except Exception as e:
+        print(f"Skipping {ticker}: {e}")
         continue
 
     if len(df) < 260:
         continue
 
-    df["Date"] = pd.to_datetime(df["Date"])
+    if "Date" not in df.columns:
+        continue
+
+    if "Close" not in df.columns:
+        continue
+
+    df["Date"] = pd.to_datetime(
+        df["Date"],
+        errors="coerce"
+    )
+
+    df = (
+        df
+        .dropna(subset=["Date", "Close"])
+        .sort_values("Date")
+        .reset_index(drop=True)
+    )
+
+    if len(df) < 260:
+        continue
+
+    # ============================================
+    # Technical indicators
+    # ============================================
 
     df = add_indicators(df)
+
+    # ============================================
+    # Merge daily sentiment
+    # ============================================
 
     stock_news = sentiment[
         sentiment["ticker"] == ticker
     ].copy()
-
-    stock_news["date"] = pd.to_datetime(
-        stock_news["date"]
-    )
 
     df = df.merge(
         stock_news,
@@ -65,110 +111,227 @@ for file in tqdm(files):
         errors="ignore"
     )
 
-    df["avg_sentiment"] = (
-        df["avg_sentiment"]
-        .fillna(0)
-    )
+    for col in [
+        "avg_sentiment",
+        "sentiment_std",
+        "news_count"
+    ]:
+        if col not in df.columns:
+            df[col] = 0.0
 
-    df["sentiment_std"] = (
-        df["sentiment_std"]
-        .fillna(0)
-    )
+        df[col] = (
+            pd.to_numeric(
+                df[col],
+                errors="coerce"
+            )
+            .fillna(0.0)
+        )
 
-    df["news_count"] = (
-        df["news_count"]
-        .fillna(0)
-    )
     # ============================================
-    # Rolling Sentiment
+    # Rolling sentiment features
+    # Past/current information only
     # ============================================
 
     df["SENTIMENT_3D"] = (
         df["avg_sentiment"]
-        .rolling(3)
+        .rolling(
+            window=3,
+            min_periods=1
+        )
         .mean()
     )
 
     df["SENTIMENT_5D"] = (
         df["avg_sentiment"]
-        .rolling(5)
+        .rolling(
+            window=5,
+            min_periods=1
+        )
         .mean()
     )
 
     df["SENTIMENT_20D"] = (
         df["avg_sentiment"]
-        .rolling(20)
+        .rolling(
+            window=20,
+            min_periods=1
+        )
         .mean()
     )
 
     # ============================================
-    # Rolling News
+    # Rolling news features
     # ============================================
 
     df["NEWS_5D"] = (
         df["news_count"]
-        .rolling(5)
+        .rolling(
+            window=5,
+            min_periods=1
+        )
         .sum()
     )
 
     df["NEWS_20D"] = (
         df["news_count"]
-        .rolling(20)
+        .rolling(
+            window=20,
+            min_periods=1
+        )
         .sum()
     )
 
-    future = df["Close"].shift(-5)
+    # ============================================
+    # Future 5-trading-day return
+    # ============================================
 
-    future_return = (
-        future - df["Close"]
+    df["TARGET_DATE"] = (
+        df["Date"]
+        .shift(-HORIZON)
+    )
+
+    df["FUTURE_CLOSE"] = (
+        df["Close"]
+        .shift(-HORIZON)
+    )
+
+    df["FUTURE_RETURN"] = (
+        df["FUTURE_CLOSE"] - df["Close"]
     ) / df["Close"]
 
-    buy = future_return.quantile(0.70)
+    # Remove rows whose future outcome is unknown.
+    # Critical: do NOT turn these into HOLD later.
+    df = df.dropna(
+        subset=[
+            "TARGET_DATE",
+            "FUTURE_RETURN"
+        ]
+    ).copy()
 
-    sell = future_return.quantile(0.30)
+    if df.empty:
+        continue
+
+    # ============================================
+    # Leakage-safe label thresholds
+    # ============================================
+    #
+    # Thresholds are learned ONLY from outcomes
+    # fully observable before TEST_START.
+    #
+    # This prevents 2024+ return distributions from
+    # influencing historical training labels.
+
+    threshold_source = df[
+        df["TARGET_DATE"] < TEST_START
+    ]["FUTURE_RETURN"]
+
+    if len(threshold_source) < 100:
+        continue
+
+    buy_threshold = (
+        threshold_source
+        .quantile(0.70)
+    )
+
+    sell_threshold = (
+        threshold_source
+        .quantile(0.30)
+    )
+
+    # Class mapping:
+    # 0 = SELL
+    # 1 = HOLD
+    # 2 = BUY
 
     df["TARGET"] = 1
 
     df.loc[
-        future_return >= buy,
+        df["FUTURE_RETURN"] >= buy_threshold,
         "TARGET"
     ] = 2
 
     df.loc[
-        future_return <= sell,
+        df["FUTURE_RETURN"] <= sell_threshold,
         "TARGET"
     ] = 0
 
+    # Useful provenance/debugging columns
+    df["Ticker"] = ticker
+    df["BUY_THRESHOLD"] = buy_threshold
+    df["SELL_THRESHOLD"] = sell_threshold
+
     training.append(df)
+
+if not training:
+    raise RuntimeError(
+        "No training data was generated."
+    )
 
 training = pd.concat(
     training,
     ignore_index=True
 )
 
-import numpy as np
+# ============================================
+# Clean numeric values
+# ============================================
 
-training = training.replace([np.inf, -np.inf], np.nan)
+training = training.replace(
+    [np.inf, -np.inf],
+    np.nan
+)
 
-training = training.fillna(0)
+# Do NOT fill TARGET_DATE / future metadata blindly.
+# Feature NaNs are handled here, while labels remain valid.
+numeric_columns = (
+    training
+    .select_dtypes(include=[np.number])
+    .columns
+)
+
+training[numeric_columns] = (
+    training[numeric_columns]
+    .fillna(0)
+)
+
+training = (
+    training
+    .sort_values(["Date", "Ticker"])
+    .reset_index(drop=True)
+)
+
+# ============================================
+# Save
+# ============================================
+
+os.makedirs(
+    os.path.dirname(OUTPUT),
+    exist_ok=True
+)
 
 training.to_csv(
     OUTPUT,
     index=False
 )
 
-
-
+print()
 print("Training rows:", len(training))
 
 print()
-
-print(training["TARGET"].value_counts())
+print("Target distribution:")
+print(
+    training["TARGET"]
+    .value_counts()
+    .sort_index()
+)
 
 print()
-
-print(training.head())
+print("Date range:")
+print(
+    training["Date"].min(),
+    "->",
+    training["Date"].max()
+)
 
 print()
-
-print("Saved to data/training.csv")
+print("Saved to:", OUTPUT)
