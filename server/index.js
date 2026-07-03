@@ -24,7 +24,7 @@ app.use('/api/news', require('./routes/newsRoutes'));
 app.use('/api/analysis', require('./routes/analysisRoutes'));
 app.use('/api/indicators', require('./routes/indicatorsRoutes'));
 app.use('/api/recommend', require('./routes/recommendationRoutes'));
-app.use("/api/portfolio", require("./routes/portfolioRoutes"));
+
 
 app.get('/', (req, res) => res.send('FinSight API running'));
 
